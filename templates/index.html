@@ -1,0 +1,1354 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>YOLO+SAM3的火焰实时检测系统</title>
+    <!-- Bootstrap 5 CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <!-- Bootstrap Icons -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css" rel="stylesheet">
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700&display=swap" rel="stylesheet">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.js"></script>
+    <style>
+        /* ========== 深色主题（默认） ========== */
+        [data-theme="dark"] {
+            --primary-gradient: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            --secondary-gradient: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+            --success-gradient: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
+            --card-shadow: 0 10px 40px rgba(0, 0, 0, 0.3);
+            --card-hover-shadow: 0 20px 60px rgba(0, 0, 0, 0.4);
+            --bg-gradient: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+            --card-bg: rgba(255, 255, 255, 0.05);
+            --card-border: rgba(255, 255, 255, 0.1);
+            --text-color: #fff;
+            --text-secondary: rgba(255, 255, 255, 0.7);
+            --text-muted: rgba(255, 255, 255, 0.5);
+            --nav-bg: rgba(255, 255, 255, 0.1);
+            --nav-border: rgba(255, 255, 255, 0.1);
+            --input-bg: rgba(255, 255, 255, 0.1);
+            --input-border: rgba(255, 255, 255, 0.2);
+            --input-focus-bg: rgba(255, 255, 255, 0.15);
+            --upload-bg: rgba(255, 255, 255, 0.02);
+            --upload-border: rgba(255, 255, 255, 0.3);
+            --upload-hover-bg: rgba(102, 126, 234, 0.1);
+            --list-bg: rgba(255, 255, 255, 0.1);
+            --btn-outline-bg: transparent;
+            --btn-outline-border: rgba(255, 255, 255, 0.3);
+            --btn-outline-hover-bg: rgba(255, 255, 255, 0.1);
+            --speed-btn-bg: rgba(255, 255, 255, 0.1);
+            --speed-btn-border: rgba(255, 255, 255, 0.2);
+            --slider-bg: rgba(255, 255, 255, 0.1);
+            --stream-bg: rgba(0, 0, 0, 0.3);
+            --progress-bg: rgba(255, 255, 255, 0.1);
+            --option-bg: #1a1a2e;
+        }
+
+        /* ========== 浅色主题 ========== */
+        [data-theme="light"] {
+            --primary-gradient: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            --secondary-gradient: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+            --success-gradient: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
+            --card-shadow: 0 10px 40px rgba(0, 0, 0, 0.1);
+            --card-hover-shadow: 0 20px 60px rgba(0, 0, 0, 0.15);
+            --bg-gradient: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
+            --card-bg: rgba(255, 255, 255, 0.9);
+            --card-border: rgba(0, 0, 0, 0.1);
+            --text-color: #2c3e50;
+            --text-secondary: rgba(44, 62, 80, 0.7);
+            --text-muted: rgba(44, 62, 80, 0.5);
+            --nav-bg: rgba(255, 255, 255, 0.9);
+            --nav-border: rgba(0, 0, 0, 0.1);
+            --input-bg: rgba(255, 255, 255, 0.8);
+            --input-border: rgba(0, 0, 0, 0.2);
+            --input-focus-bg: rgba(255, 255, 255, 1);
+            --upload-bg: rgba(255, 255, 255, 0.5);
+            --upload-border: rgba(0, 0, 0, 0.2);
+            --upload-hover-bg: rgba(102, 126, 234, 0.1);
+            --list-bg: rgba(0, 0, 0, 0.05);
+            --btn-outline-bg: transparent;
+            --btn-outline-border: rgba(0, 0, 0, 0.2);
+            --btn-outline-hover-bg: rgba(102, 126, 234, 0.1);
+            --speed-btn-bg: rgba(0, 0, 0, 0.05);
+            --speed-btn-border: rgba(0, 0, 0, 0.2);
+            --slider-bg: rgba(0, 0, 0, 0.1);
+            --stream-bg: rgba(0, 0, 0, 0.05);
+            --progress-bg: rgba(0, 0, 0, 0.05);
+            --option-bg: #ffffff;
+        }
+
+        * {
+            font-family: 'Noto Sans SC', sans-serif;
+        }
+
+        body {
+            background: var(--bg-gradient);
+            min-height: 100vh;
+            color: var(--text-color);
+            padding-bottom: 40px;
+            transition: background 0.3s ease, color 0.3s ease;
+        }
+
+        /* 导航栏样式 */
+        .navbar-custom {
+            background: var(--nav-bg);
+            backdrop-filter: blur(10px);
+            border-bottom: 1px solid var(--nav-border);
+            transition: background 0.3s ease, border-color 0.3s ease;
+        }
+
+        .navbar-brand {
+            font-weight: 700;
+            font-size: 1.5rem;
+            background: var(--primary-gradient);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        /* 主题切换按钮 */
+        .theme-toggle-btn {
+            background: var(--input-bg);
+            border: 1px solid var(--input-border);
+            color: var(--text-color);
+            padding: 8px 16px;
+            border-radius: 20px;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .theme-toggle-btn:hover {
+            transform: scale(1.05);
+            background: var(--input-focus-bg);
+        }
+
+        .theme-toggle-btn i {
+            font-size: 1.2rem;
+            transition: all 0.3s ease;
+        }
+
+        /* 标题样式 */
+        .hero-title {
+            text-align: center;
+            padding: 40px 0;
+            font-size: 2.5rem;
+            font-weight: 700;
+            background: var(--primary-gradient);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+            animation: fadeInDown 0.8s ease-out;
+        }
+
+        @keyframes fadeInDown {
+            from {
+                opacity: 0;
+                transform: translateY(-30px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        /* 卡片样式 */
+        .card-custom {
+            background: var(--card-bg);
+            backdrop-filter: blur(10px);
+            border: 1px solid var(--card-border);
+            border-radius: 20px;
+            padding: 25px;
+            box-shadow: var(--card-shadow);
+            transition: all 0.3s ease;
+            height: 100%;
+        }
+
+        .card-custom:hover {
+            box-shadow: var(--card-hover-shadow);
+            transform: translateY(-5px);
+        }
+
+        .card-title-custom {
+            font-size: 1.25rem;
+            font-weight: 600;
+            margin-bottom: 20px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .card-title-custom i {
+            font-size: 1.4rem;
+            color: #667eea;
+        }
+
+        /* 上传区域样式 */
+        .upload-area {
+            border: 2px dashed var(--upload-border);
+            border-radius: 15px;
+            padding: 50px 30px;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            background: var(--upload-bg);
+        }
+
+        .upload-area:hover {
+            border-color: #667eea;
+            background: var(--upload-hover-bg);
+        }
+
+        .upload-area i {
+            font-size: 3rem;
+            color: #667eea;
+            margin-bottom: 15px;
+            transition: all 0.3s ease;
+        }
+
+        .upload-area:hover i {
+            transform: scale(1.1);
+        }
+
+        .upload-area p {
+            margin: 0;
+            color: var(--text-secondary);
+        }
+
+        .upload-area input {
+            display: none;
+        }
+
+        /* 表单控件样式 */
+        .form-control-custom {
+            background: var(--input-bg);
+            border: 1px solid var(--input-border);
+            color: var(--text-color);
+            padding: 12px 15px;
+            border-radius: 10px;
+            transition: all 0.3s ease;
+        }
+
+        .form-control-custom:focus {
+            background: var(--input-focus-bg);
+            border-color: #667eea;
+            color: var(--text-color);
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.3);
+        }
+
+        .form-control-custom::placeholder {
+            color: var(--text-muted);
+        }
+
+        .form-select-custom {
+            background: var(--input-bg);
+            border: 1px solid var(--input-border);
+            color: var(--text-color);
+            padding: 12px 15px;
+            border-radius: 10px;
+            transition: all 0.3s ease;
+        }
+
+        .form-select-custom:focus {
+            border-color: #667eea;
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.3);
+        }
+
+        .form-select-custom option {
+            background: var(--option-bg);
+            color: var(--text-color);
+        }
+
+        /* 滑块样式 */
+        .slider-container {
+            margin: 20px 0;
+        }
+
+        .slider-custom {
+            width: 100%;
+            height: 8px;
+            border-radius: 5px;
+            background: var(--slider-bg);
+            outline: none;
+            -webkit-appearance: none;
+        }
+
+        .slider-custom::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            background: var(--primary-gradient);
+            cursor: pointer;
+            box-shadow: 0 2px 10px rgba(102, 126, 234, 0.5);
+            transition: all 0.2s ease;
+        }
+
+        .slider-custom::-webkit-slider-thumb:hover {
+            transform: scale(1.1);
+        }
+
+        .slider-value {
+            font-size: 1.5rem;
+            font-weight: 700;
+            color: #667eea;
+        }
+
+        /* 按钮样式 */
+        .btn-custom {
+            padding: 12px 25px;
+            border-radius: 10px;
+            font-weight: 600;
+            transition: all 0.3s ease;
+            border: none;
+        }
+
+        .btn-primary-custom {
+            background: var(--primary-gradient);
+            color: #fff;
+        }
+
+        .btn-primary-custom:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 20px rgba(102, 126, 234, 0.4);
+            color: #fff;
+        }
+
+        .btn-success-custom {
+            background: var(--success-gradient);
+            color: #fff;
+        }
+
+        .btn-success-custom:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 20px rgba(79, 172, 254, 0.4);
+            color: #fff;
+        }
+
+        .btn-danger-custom {
+            background: var(--secondary-gradient);
+            color: #fff;
+        }
+
+        .btn-danger-custom:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 20px rgba(245, 87, 108, 0.4);
+            color: #fff;
+        }
+
+        .btn-outline-custom {
+            background: var(--btn-outline-bg);
+            border: 2px solid var(--btn-outline-border);
+            color: var(--text-color);
+            transition: all 0.3s ease;
+        }
+
+        .btn-outline-custom:hover {
+            background: var(--btn-outline-hover-bg);
+            border-color: #667eea;
+            color: var(--text-color);
+        }
+
+        /* 结果显示区域 */
+        .result-container {
+            background: var(--list-bg);
+            border-radius: 15px;
+            padding: 20px;
+            margin-top: 20px;
+            transition: background 0.3s ease;
+        }
+
+        .result-canvas {
+            width: 100%;
+            border-radius: 10px;
+            box-shadow: 0 5px 20px rgba(0, 0, 0, 0.3);
+        }
+
+        .predict-list {
+            list-style: none;
+            padding: 0;
+            margin: 15px 0;
+        }
+
+        .predict-list li {
+            background: var(--list-bg);
+            padding: 12px 18px;
+            margin: 8px 0;
+            border-radius: 10px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-left: 4px solid #667eea;
+            transition: background 0.3s ease;
+        }
+
+        .predict-list li .confidence-badge {
+            background: var(--success-gradient);
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 0.9rem;
+            font-weight: 600;
+            color: #fff;
+        }
+
+        /* 历史记录卡片 */
+        .history-card {
+            background: var(--card-bg);
+            border: 1px solid var(--card-border);
+            border-radius: 15px;
+            padding: 15px;
+            margin: 15px;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            width: calc(33.333% - 30px);
+        }
+
+        .history-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 10px 30px rgba(102, 126, 234, 0.3);
+            border-color: #667eea;
+        }
+
+        .history-card img {
+            width: 100%;
+            height: 150px;
+            object-fit: cover;
+            border-radius: 10px;
+            margin-bottom: 10px;
+        }
+
+        .history-info {
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+            transition: color 0.3s ease;
+        }
+
+        .history-classes {
+            color: #4facfe;
+            font-weight: 600;
+            font-size: 0.9rem;
+            margin-top: 5px;
+        }
+
+        .delete-btn {
+            background: var(--secondary-gradient);
+            color: #fff;
+            border: none;
+            padding: 6px 14px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 0.85rem;
+            transition: all 0.3s ease;
+        }
+
+        .delete-btn:hover {
+            transform: scale(1.05);
+            box-shadow: 0 3px 10px rgba(245, 87, 108, 0.4);
+        }
+
+        /* 视频流样式 */
+        .stream-container {
+            background: var(--stream-bg);
+            border-radius: 15px;
+            padding: 20px;
+            margin-top: 20px;
+            transition: background 0.3s ease;
+        }
+
+        .stream-image {
+            width: 100%;
+            border-radius: 10px;
+            box-shadow: 0 5px 20px rgba(0, 0, 0, 0.5);
+        }
+
+        .stream-status {
+            background: var(--list-bg);
+            padding: 12px 20px;
+            border-radius: 10px;
+            margin: 15px 0;
+            font-size: 0.95rem;
+            transition: background 0.3s ease;
+        }
+
+        .stream-controls {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-top: 15px;
+        }
+
+        .speed-btn {
+            padding: 8px 16px;
+            border-radius: 8px;
+            background: var(--speed-btn-bg);
+            border: 1px solid var(--speed-btn-border);
+            color: var(--text-color);
+            transition: all 0.3s ease;
+        }
+
+        .speed-btn:hover {
+            background: var(--btn-outline-hover-bg);
+            color: var(--text-color);
+        }
+
+        .speed-btn.active {
+            background: var(--primary-gradient);
+            border-color: transparent;
+            color: #fff;
+        }
+
+        /* 进度条样式 */
+        .batch-progress {
+            background: var(--progress-bg);
+            padding: 15px 20px;
+            border-radius: 10px;
+            margin: 15px 0;
+            font-size: 1rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            transition: background 0.3s ease;
+        }
+
+        .batch-filename {
+            color: var(--text-secondary);
+            font-style: italic;
+            margin-bottom: 15px;
+            transition: color 0.3s ease;
+        }
+
+        /* 特殊区域样式 */
+        .text-search-area {
+            border: 2px solid rgba(79, 172, 254, 0.3);
+        }
+
+        .text-search-area .card-title-custom i {
+            color: #4facfe;
+        }
+
+        /* 响应式 */
+        @media (max-width: 768px) {
+            .hero-title {
+                font-size: 1.8rem;
+            }
+
+            .history-card {
+                width: calc(50% - 30px);
+            }
+        }
+
+        @media (max-width: 576px) {
+            .history-card {
+                width: calc(100% - 30px);
+            }
+
+            .stream-controls {
+                flex-direction: column;
+            }
+        }
+
+        /* 动画效果 */
+        .fade-in {
+            animation: fadeIn 0.5s ease-in;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; }
+            to { opacity: 1; }
+        }
+
+        /* 导航链接颜色 */
+        .nav-link {
+            color: var(--text-color) !important;
+            transition: color 0.3s ease;
+        }
+
+        .nav-link:hover {
+            color: #667eea !important;
+        }
+
+        .navbar-toggler {
+            border-color: var(--text-muted);
+        }
+
+        .navbar-toggler-icon {
+            filter: invert(var(--toggler-invert));
+        }
+
+        [data-theme="dark"] .navbar-toggler-icon {
+            filter: invert(1);
+        }
+
+        [data-theme="light"] .navbar-toggler-icon {
+            filter: invert(0);
+        }
+    </style>
+</head>
+<body data-theme="dark">
+
+<!-- 导航栏 -->
+<nav class="navbar navbar-expand-lg navbar-custom sticky-top">
+    <div class="container">
+        <a class="navbar-brand" href="#">
+            <i class="bi bi-fire"></i> YOLO+SAM3的火焰实时检测系统
+        </a>
+        <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
+            <span class="navbar-toggler-icon"></span>
+        </button>
+        <div class="collapse navbar-collapse" id="navbarNav">
+            <ul class="navbar-nav ms-auto me-3">
+                <li class="nav-item">
+                    <a class="nav-link" href="#image-detection">
+                        <i class="bi bi-image"></i> 图片检测
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <a class="nav-link" href="#text-search">
+                        <i class="bi bi-search"></i> 文字搜索
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <a class="nav-link" href="#video-stream">
+                        <i class="bi bi-camera-video"></i> 视频流
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <a class="nav-link" href="#history">
+                        <i class="bi bi-clock-history"></i> 历史记录
+                    </a>
+                </li>
+            </ul>
+            <!-- 主题切换按钮 -->
+            <button class="theme-toggle-btn" onclick="toggleTheme()" id="themeToggleBtn">
+                <i class="bi bi-moon-stars" id="themeIcon"></i>
+                <span id="themeText">深色</span>
+            </button>
+        </div>
+    </div>
+</nav>
+
+<!-- 主标题 -->
+<h1 class="hero-title">
+    <i class="bi bi-robot"></i> YOLO+SAM3的火焰实时检测系统
+</h1>
+
+<div class="container">
+    <!-- 模型选择 -->
+    <div class="row mb-4">
+        <div class="col-md-6 offset-md-3">
+            <div class="card-custom">
+                <div class="card-title-custom">
+                    <i class="bi bi-cpu"></i> 模型选择
+                </div>
+                <select id="modelSelect" class="form-select form-select-custom" onchange="switchModel()">
+                    {% for m in models %}
+                    <option value="{{ m }}" {% if m == current_model %}selected{% endif %}>{{ m }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+        </div>
+    </div>
+
+    <!-- 置信度调整 -->
+    <div class="row mb-4">
+        <div class="col-12">
+            <div class="card-custom">
+                <div class="card-title-custom">
+                    <i class="bi bi-sliders"></i> 检测置信度阈值
+                </div>
+                <p class="text-white-50">当前阈值：<span class="slider-value" id="confidenceValue">0.5</span> (仅显示置信度≥该值的检测结果)</p>
+                <div class="slider-container">
+                    <input type="range" min="0.1" max="0.9" step="0.05" value="0.5" class="slider-custom" id="confidenceSlider" oninput="updateConfidence()">
+                </div>
+                <div class="d-flex gap-2 flex-wrap">
+                    <button class="btn btn-outline-custom" onclick="setConfidence(0.3)">低阈值 (0.3)</button>
+                    <button class="btn btn-outline-custom" onclick="setConfidence(0.5)">默认 (0.5)</button>
+                    <button class="btn btn-outline-custom" onclick="setConfidence(0.7)">高阈值 (0.7)</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row" id="image-detection">
+        <!-- 图片上传区域 -->
+        <div class="col-lg-4 mb-4">
+            <div class="card-custom">
+                <div class="card-title-custom">
+                    <i class="bi bi-upload"></i> 图片检测
+                </div>
+                <div class="upload-area" id="imageUploadBox">
+                    <i class="bi bi-cloud-upload"></i>
+                    <p class="fw-semibold">点击或拖拽图片到这里上传</p>
+                    <p class="small text-white-50">支持批量上传</p>
+                    <input type="file" id="imageInput" accept="image/*" multiple>
+                </div>
+            </div>
+        </div>
+
+        <!-- SAM3 文字搜索区域 -->
+        <div class="col-lg-4 mb-4">
+            <div class="card-custom text-search-area" id="text-search">
+                <div class="card-title-custom">
+                    <i class="bi bi-search"></i> SAM3 文字搜索
+                </div>
+                <input type="text" id="searchTextInput" class="form-control form-control-custom mb-3" placeholder="输入要搜索的目标描述（如：火焰、烟雾等）">
+                <div class="upload-area" id="textSearchUploadBox">
+                    <i class="bi bi-file-earmark-image"></i>
+                    <p class="fw-semibold">点击或拖拽图片进行文字搜索</p>
+                    <input type="file" id="textSearchInput" accept="image/*">
+                </div>
+            </div>
+        </div>
+
+        <!-- 视频上传区域 -->
+        <div class="col-lg-4 mb-4" id="video-stream">
+            <div class="card-custom">
+                <div class="card-title-custom">
+                    <i class="bi bi-camera-video"></i> 视频流检测
+                </div>
+                <div class="upload-area" id="streamUploadBox">
+                    <i class="bi bi-film"></i>
+                    <p class="fw-semibold">点击或拖拽视频文件</p>
+                    <p class="small text-white-50">支持实时流检测</p>
+                    <input type="file" id="streamInput" accept="video/*">
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 检测结果区域 -->
+    <div class="row" id="resultArea" style="display: none;">
+        <div class="col-12">
+            <div class="card-custom">
+                <div class="card-title-custom">
+                    <i class="bi bi-check-circle"></i> 检测结果
+                </div>
+                <div class="batch-progress">
+                    <span id="batchProgress">当前：第 1 张 / 总共 1 张</span>
+                    <span class="badge bg-primary" id="resultCount">0 个目标</span>
+                </div>
+                <div class="batch-filename" id="batchFilename">文件名：无</div>
+                <div class="batch-controls mb-3">
+                    <button class="btn btn-outline-custom" id="prevBtn" onclick="showPrevImage()" disabled>
+                        <i class="bi bi-chevron-left"></i> 上一张
+                    </button>
+                    <button class="btn btn-outline-custom" id="nextBtn" onclick="showNextImage()" disabled>
+                        下一张 <i class="bi bi-chevron-right"></i>
+                    </button>
+                </div>
+                <div class="result-container">
+                    <canvas id="resultCanvas" class="result-canvas"></canvas>
+                    <ul class="predict-list" id="predictList"></ul>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 视频流区域 -->
+    <div class="row" id="streamArea" style="display: none;">
+        <div class="col-12">
+            <div class="card-custom">
+                <div class="card-title-custom">
+                    <i class="bi bi-play-circle"></i> 实时视频流检测
+                </div>
+                <div class="stream-container">
+                    <img id="streamImage" class="stream-image" alt="实时检测流">
+                    <div class="stream-status" id="streamStatus">
+                        <i class="bi bi-info-circle"></i> 未开始
+                    </div>
+                    <div class="stream-controls">
+                        <button class="btn btn-success-custom" onclick="startStream()" id="startStreamBtn">
+                            <i class="bi bi-play-fill"></i> 开始播放
+                        </button>
+                        <button class="btn btn-outline-custom" onclick="pauseStream()" id="pauseStreamBtn">
+                            <i class="bi bi-pause-fill"></i> 暂停/恢复
+                        </button>
+                        <button class="btn btn-danger-custom" onclick="stopStream()" id="stopStreamBtn">
+                            <i class="bi bi-stop-fill"></i> 停止流
+                        </button>
+                        <div class="d-flex gap-2 align-items-center ms-auto">
+                            <span class="fw-semibold me-2">倍速：</span>
+                            <button class="speed-btn" onclick="setPlaybackSpeed(0.5)">0.5x</button>
+                            <button class="speed-btn active" onclick="setPlaybackSpeed(1)">1x</button>
+                            <button class="speed-btn" onclick="setPlaybackSpeed(2)">2x</button>
+                            <button class="speed-btn" onclick="setPlaybackSpeed(3)">3x</button>
+                        </div>
+                    </div>
+                    <ul class="predict-list" id="streamPredictList"></ul>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 历史记录区域 -->
+    <div class="row mt-4" id="history">
+        <div class="col-12">
+            <div class="card-custom">
+                <div class="card-title-custom">
+                    <i class="bi bi-clock-history"></i> 历史检测记录
+                </div>
+                <div id="historyContainer" class="d-flex flex-wrap">
+                    {% for item in history %}
+                    <div class="history-card fade-in" onclick="showHistory('{{ item.image }}', {{ item.predictions|tojson }})">
+                        <img src="data:image/jpeg;base64,{{ item.image }}" alt="{{ item.filename }}">
+                        <h6 class="text-white mb-1">{{ item.filename }}</h6>
+                        <div class="history-info">
+                            <i class="bi bi-clock"></i> {{ item.time }}
+                        </div>
+                        <div class="history-classes">
+                            <i class="bi bi-tags"></i> {{ item.detected_classes|join('、') }}
+                        </div>
+                        <div class="history-info small">
+                            <i class="bi bi-cpu"></i> {{ item.model }}
+                        </div>
+                        <button class="delete-btn mt-2" onclick="event.stopPropagation(); deleteHistory({{ loop.index0 }})">
+                            <i class="bi bi-trash"></i> 删除
+                        </button>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Footer -->
+<footer class="text-center py-4 mt-5">
+    <p class="text-white-50 mb-0">
+        <i class="bi bi-heart-fill text-danger"></i>
+    </p>
+</footer>
+
+<!-- Bootstrap JS -->
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+
+<script>
+const socket = io();
+// 视频流状态管理
+let currentStreamId = "";
+let isStreamPaused = false;
+let currentPlaybackSpeed = 1.0;
+let confidenceThreshold = 0.5;
+
+// 批量图片存储变量
+let batchImages = [];
+let currentImageIndex = 0;
+
+// ====================== 主题切换功能 ======================
+function initTheme() {
+    // 从 localStorage 读取保存的主题，如果没有则使用深色主题
+    const savedTheme = localStorage.getItem('theme') || 'dark';
+    setTheme(savedTheme);
+}
+
+function setTheme(theme) {
+    document.body.setAttribute('data-theme', theme);
+    localStorage.setItem('theme', theme);
+
+    // 更新按钮图标和文字
+    const themeIcon = document.getElementById('themeIcon');
+    const themeText = document.getElementById('themeText');
+
+    if (theme === 'dark') {
+        themeIcon.className = 'bi bi-moon-stars';
+        themeText.textContent = '深色';
+    } else {
+        themeIcon.className = 'bi bi-sun-fill';
+        themeText.textContent = '浅色';
+    }
+}
+
+function toggleTheme() {
+    const currentTheme = document.body.getAttribute('data-theme');
+    const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
+    setTheme(newTheme);
+}
+
+// 页面加载时初始化主题
+document.addEventListener('DOMContentLoaded', initTheme);
+
+// ====================== 置信度调整功能 ======================
+function updateConfidence() {
+    confidenceThreshold = parseFloat(document.getElementById('confidenceSlider').value);
+    document.getElementById('confidenceValue').textContent = confidenceThreshold.toFixed(2);
+
+    if (batchImages.length > 0) {
+        showImageByIndex(currentImageIndex);
+    }
+    if (currentStreamId) {
+        fetch('/set_confidence', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ threshold: confidenceThreshold })
+        });
+    }
+}
+
+function setConfidence(value) {
+    confidenceThreshold = value;
+    document.getElementById('confidenceSlider').value = value;
+    document.getElementById('confidenceValue').textContent = value.toFixed(2);
+
+    if (batchImages.length > 0) {
+        showImageByIndex(currentImageIndex);
+    }
+}
+
+function filterPredictions(predictions) {
+    return predictions.filter(p => p.confidence >= confidenceThreshold);
+}
+
+// ====================== 倍速播放功能 ======================
+function setPlaybackSpeed(speed) {
+    currentPlaybackSpeed = speed;
+
+    document.querySelectorAll('.speed-btn').forEach(btn => {
+        btn.classList.remove('active');
+        if (btn.textContent === speed + 'x') {
+            btn.classList.add('active');
+        }
+    });
+
+    if (currentStreamId) {
+        fetch(`/set_playback_speed/${currentStreamId}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ speed: speed })
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (!data.success) {
+                alert('设置倍速失败: ' + data.error);
+            }
+        });
+    }
+}
+
+// ====================== 图片上传处理 ======================
+const imageUploadBox = document.getElementById('imageUploadBox');
+const imageInput = document.getElementById('imageInput');
+imageUploadBox.addEventListener('click', () => imageInput.click());
+imageUploadBox.addEventListener('dragover', e => { e.preventDefault(); imageUploadBox.style.borderColor = '#667eea'; });
+imageUploadBox.addEventListener('dragleave', () => {
+    const currentTheme = document.body.getAttribute('data-theme');
+    imageUploadBox.style.borderColor = currentTheme === 'dark' ? 'rgba(255, 255, 255, 0.3)' : 'rgba(0, 0, 0, 0.2)';
+});
+imageUploadBox.addEventListener('drop', e => {
+    e.preventDefault();
+    const currentTheme = document.body.getAttribute('data-theme');
+    imageUploadBox.style.borderColor = currentTheme === 'dark' ? 'rgba(255, 255, 255, 0.3)' : 'rgba(0, 0, 0, 0.2)';
+    if (e.dataTransfer.files.length > 0) {
+        imageInput.files = e.dataTransfer.files;
+        handleImages(imageInput.files);
+    }
+});
+imageInput.addEventListener('change', e => handleImages(e.target.files));
+
+// ====================== SAM3文字搜索检测功能 ======================
+const textSearchUploadBox = document.getElementById('textSearchUploadBox');
+const textSearchInput = document.getElementById('textSearchInput');
+const searchTextInput = document.getElementById('searchTextInput');
+
+textSearchUploadBox.addEventListener('click', () => textSearchInput.click());
+textSearchUploadBox.addEventListener('dragover', e => { e.preventDefault(); textSearchUploadBox.style.borderColor = '#4facfe'; });
+textSearchUploadBox.addEventListener('dragleave', () => {
+    textSearchUploadBox.style.borderColor = 'rgba(79, 172, 254, 0.3)';
+});
+textSearchUploadBox.addEventListener('drop', e => {
+    e.preventDefault();
+    textSearchUploadBox.style.borderColor = 'rgba(79, 172, 254, 0.3)';
+    if (e.dataTransfer.files.length > 0) {
+        textSearchInput.files = e.dataTransfer.files;
+        handleTextSearch(textSearchInput.files[0]);
+    }
+});
+textSearchInput.addEventListener('change', e => {
+    if (e.target.files.length > 0) {
+        handleTextSearch(e.target.files[0]);
+    }
+});
+
+function handleTextSearch(file) {
+    const searchText = searchTextInput.value.trim();
+    if (!searchText) {
+        alert('请先输入要搜索的文字描述');
+        return;
+    }
+
+    const streamArea = document.getElementById('streamArea');
+    if (streamArea) streamArea.style.display = 'none';
+    if (currentStreamId) stopStream();
+
+    let formData = new FormData();
+    formData.append('file', file);
+    formData.append('search_text', searchText);
+
+    fetch('/text_search_predict', {
+        method: 'POST',
+        body: formData
+    })
+    .then(res => res.json())
+    .then(data => {
+        if (data.error) {
+            alert('文字搜索检测失败: ' + data.error);
+            return;
+        }
+        console.log('SAM3文字搜索检测完成:', data);
+
+        batchImages = [{
+            imageBase64: data.image,
+            predictions: data.predictions,
+            filename: `SAM3搜索: ${searchText}`
+        }];
+        currentImageIndex = 0;
+        updateBatchProgress();
+        updateBatchButtons();
+
+        showImageByIndex(0);
+    })
+    .catch(error => {
+        console.error('请求失败:', error);
+        alert('文字搜索检测请求失败: ' + error.message);
+    });
+}
+
+// ====================== 实时流上传处理 ======================
+const streamUploadBox = document.getElementById('streamUploadBox');
+const streamInput = document.getElementById('streamInput');
+const streamArea = document.getElementById('streamArea');
+const streamImage = document.getElementById('streamImage');
+const streamStatus = document.getElementById('streamStatus');
+const streamPredictList = document.getElementById('streamPredictList');
+
+streamUploadBox.addEventListener('click', () => {
+    if (currentStreamId) stopStream();
+    streamInput.click();
+});
+streamUploadBox.addEventListener('dragover', e => { e.preventDefault(); streamUploadBox.style.borderColor = '#667eea'; });
+streamUploadBox.addEventListener('dragleave', () => {
+    const currentTheme = document.body.getAttribute('data-theme');
+    streamUploadBox.style.borderColor = currentTheme === 'dark' ? 'rgba(255, 255, 255, 0.3)' : 'rgba(0, 0, 0, 0.2)';
+});
+streamUploadBox.addEventListener('drop', e => {
+    e.preventDefault();
+    const currentTheme = document.body.getAttribute('data-theme');
+    streamUploadBox.style.borderColor = currentTheme === 'dark' ? 'rgba(255, 255, 255, 0.3)' : 'rgba(0, 0, 0, 0.2)';
+    if (e.dataTransfer.files.length > 0) {
+        if (currentStreamId) stopStream();
+        streamInput.files = e.dataTransfer.files;
+        handleStreamUpload(streamInput.files[0]);
+    }
+});
+streamInput.addEventListener('change', e => {
+    if (e.target.files.length > 0) {
+        if (currentStreamId) stopStream();
+        handleStreamUpload(e.target.files[0]);
+    }
+});
+
+// 批量图片处理
+function handleImages(files) {
+    streamArea.style.display = 'none';
+    if (currentStreamId) stopStream();
+
+    batchImages = [];
+    currentImageIndex = 0;
+    const totalFiles = files.length;
+    updateBatchProgress();
+
+    for (let i = 0; i < totalFiles; i++) {
+        let file = files[i];
+        let formData = new FormData();
+        formData.append('file', file);
+        formData.append('confidence', confidenceThreshold);
+
+        fetch('/predict', { method: 'POST', body: formData })
+            .then(res => res.json())
+            .then(data => {
+                if (data.error) {
+                    alert(data.error);
+                    return;
+                }
+
+                batchImages.push({
+                    imageBase64: data.image,
+                    predictions: data.predictions,
+                    filename: file.name
+                });
+
+                updateBatchProgress();
+                if (batchImages.length === 1) {
+                    showImageByIndex(0);
+                }
+                updateBatchButtons();
+            });
+    }
+}
+
+function updateBatchProgress() {
+    const batchProgress = document.getElementById('batchProgress');
+    const total = batchImages.length;
+    const current = currentImageIndex + 1;
+    batchProgress.innerHTML = `<span>当前：第 ${current} 张 / 总共 ${total} 张</span>`;
+}
+
+function updateBatchButtons() {
+    const prevBtn = document.getElementById('prevBtn');
+    const nextBtn = document.getElementById('nextBtn');
+    prevBtn.disabled = (currentImageIndex <= 0);
+    nextBtn.disabled = (currentImageIndex >= batchImages.length - 1);
+}
+
+function showPrevImage() {
+    if (currentImageIndex > 0) {
+        currentImageIndex--;
+        showImageByIndex(currentImageIndex);
+        updateBatchProgress();
+        updateBatchButtons();
+    }
+}
+
+function showNextImage() {
+    if (currentImageIndex < batchImages.length - 1) {
+        currentImageIndex++;
+        showImageByIndex(currentImageIndex);
+        updateBatchProgress();
+        updateBatchButtons();
+    }
+}
+
+function showImageByIndex(index) {
+    if (batchImages.length === 0 || index < 0 || index >= batchImages.length) return;
+
+    const imageData = batchImages[index];
+    document.getElementById('batchFilename').textContent = `文件名：${imageData.filename}`;
+
+    const filteredPredictions = filterPredictions(imageData.predictions);
+    drawResult(imageData.imageBase64, filteredPredictions);
+
+    document.getElementById('resultArea').style.display = 'block';
+    document.getElementById('resultCount').textContent = `${filteredPredictions.length} 个目标`;
+}
+
+function handleStreamUpload(file) {
+    isStreamPaused = false;
+    currentPlaybackSpeed = 1.0;
+    streamPredictList.innerHTML = '';
+    streamStatus.innerHTML = '<i class="bi bi-hourglass-split"></i> 正在初始化视频流...';
+
+    document.querySelectorAll('.speed-btn').forEach(btn => {
+        btn.classList.remove('active');
+        if (btn.textContent === '1x') btn.classList.add('active');
+    });
+
+    const formData = new FormData();
+    formData.append('video', file);
+    formData.append('speed', currentPlaybackSpeed);
+    formData.append('confidence', confidenceThreshold);
+
+    fetch('/start_video_stream', {
+        method: 'POST',
+        body: formData
+    })
+    .then(res => res.json())
+    .then(data => {
+        if (!data.success) {
+            alert('启动流失败: ' + data.error);
+            streamStatus.innerHTML = `<i class="bi bi-exclamation-triangle"></i> 启动失败: ${data.error}`;
+            return;
+        }
+
+        currentStreamId = data.video_id;
+        streamArea.style.display = 'block';
+
+        const streamUrl = `${data.stream_url}?t=${new Date().getTime()}`;
+        streamImage.src = streamUrl;
+
+        streamStatus.innerHTML = `<i class="bi bi-check-circle"></i> 流已启动 (ID: ${currentStreamId.substring(0, 6)}) | 倍速: ${currentPlaybackSpeed}x | 准备中...`;
+
+        socket.off(`video_update_${currentStreamId}`);
+        socket.on(`video_update_${currentStreamId}`, (updateData) => {
+            const filteredDetections = filterPredictions(updateData.detections);
+
+            streamStatus.innerHTML = `<i class="bi bi-activity"></i> 运行中 | 进度: ${updateData.progress}% | FPS: ${updateData.fps} | 帧: ${updateData.frame} | 倍速: ${currentPlaybackSpeed}x`;
+
+            streamPredictList.innerHTML = '';
+            filteredDetections.forEach(p => {
+                let li = document.createElement('li');
+                li.innerHTML = `<span>${p.name}</span><span class="confidence-badge">${(p.confidence * 100).toFixed(0)}%</span>`;
+                streamPredictList.appendChild(li);
+            });
+        });
+    })
+    .catch(error => {
+        console.error('启动流失败:', error);
+        alert('启动视频流失败: ' + error.message);
+        streamStatus.innerHTML = `<i class="bi bi-exclamation-triangle"></i> 启动失败: ${error.message}`;
+    });
+}
+
+function startStream() {
+    if (!currentStreamId) {
+        alert('请先上传视频文件');
+        return;
+    }
+
+    if (isStreamPaused) {
+        fetch(`/pause_video_stream/${currentStreamId}`, { method: 'POST' })
+        .then(res => res.json())
+        .then(data => {
+            if (data.success && !data.is_paused) {
+                isStreamPaused = false;
+                streamStatus.innerHTML = streamStatus.innerHTML.replace('暂停', '运行中');
+                alert('流已恢复播放');
+            }
+        });
+    } else {
+        streamImage.src = `${streamImage.src.split('?')[0]}?t=${new Date().getTime()}`;
+        streamStatus.innerHTML = `<i class="bi bi-play-circle"></i> 流已启动 (ID: ${currentStreamId.substring(0, 6)}) | 倍速: ${currentPlaybackSpeed}x | 运行中`;
+    }
+}
+
+function pauseStream() {
+    if (!currentStreamId) {
+        alert('请先上传视频文件');
+        return;
+    }
+
+    fetch(`/pause_video_stream/${currentStreamId}`, { method: 'POST' })
+    .then(res => res.json())
+    .then(data => {
+        if (data.success) {
+            isStreamPaused = data.is_paused;
+            if (isStreamPaused) {
+                streamStatus.innerHTML = streamStatus.innerHTML.replace('运行中', '暂停');
+            } else {
+                streamStatus.innerHTML = streamStatus.innerHTML.replace('暂停', '运行中');
+            }
+        } else {
+            alert('操作失败: ' + data.error);
+        }
+    })
+    .catch(error => {
+        alert('暂停/恢复失败: ' + error.message);
+    });
+}
+
+function stopStream() {
+    if (!currentStreamId) return;
+
+    fetch(`/stop_video_stream/${currentStreamId}`, { method: 'POST' })
+    .then(res => res.json())
+    .then(data => {
+        if (data.success) console.log('流已停止:', data);
+    })
+    .catch(error => console.error('停止流失败:', error))
+    .finally(() => {
+        streamImage.src = '';
+        streamArea.style.display = 'none';
+        streamStatus.innerHTML = '<i class="bi bi-info-circle"></i> 未开始';
+        streamPredictList.innerHTML = '';
+        currentStreamId = '';
+        isStreamPaused = false;
+        currentPlaybackSpeed = 1.0;
+        socket.off(`video_update_${currentStreamId}`);
+    });
+}
+
+const resultCanvas = document.getElementById('resultCanvas');
+const predictList = document.getElementById('predictList');
+const ctx = resultCanvas.getContext('2d');
+
+function drawResult(imgBase64, predictions) {
+    let img = new Image();
+    img.onload = function() {
+        resultCanvas.width = img.width;
+        resultCanvas.height = img.height;
+        ctx.drawImage(img, 0, 0);
+
+        predictions.forEach(p => {
+            let [x1, y1, x2, y2] = p.box;
+            ctx.strokeStyle = '#667eea';
+            ctx.lineWidth = 3;
+            ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+
+            // 绘制标签背景
+            const label = `${p.name} ${p.confidence.toFixed(2)}`;
+            ctx.font = 'bold 14px Noto Sans SC';
+            const textWidth = ctx.measureText(label).width;
+            ctx.fillStyle = '#667eea';
+            ctx.fillRect(x1, y1 - 25, textWidth + 15, 25);
+
+            // 绘制文字
+            ctx.fillStyle = '#fff';
+            ctx.fillText(label, x1 + 7, y1 - 7);
+        });
+
+        predictList.innerHTML = '';
+        predictions.forEach(p => {
+            let li = document.createElement('li');
+            li.innerHTML = `<span>${p.name}</span><span class="confidence-badge">${(p.confidence * 100).toFixed(0)}%</span>`;
+            predictList.appendChild(li);
+        });
+        document.getElementById('resultArea').style.display = 'block';
+    };
+    img.src = 'data:image/jpeg;base64,' + imgBase64;
+}
+
+function showHistory(imgBase64, predictions) {
+    if (currentStreamId) stopStream();
+    streamArea.style.display = 'none';
+
+    batchImages = [{
+        imageBase64: imgBase64,
+        predictions: predictions,
+        filename: '历史记录图片'
+    }];
+    currentImageIndex = 0;
+    updateBatchProgress();
+    updateBatchButtons();
+
+    const filteredPredictions = filterPredictions(predictions);
+    showImageByIndex(0);
+}
+
+function deleteHistory(index) {
+    if (confirm('确定要删除这条记录吗？')) {
+        fetch('/delete_history', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ index: index })
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (data.success) location.reload();
+            else alert('删除失败');
+        });
+    }
+}
+
+function switchModel() {
+    if (currentStreamId) stopStream();
+    let model = document.getElementById('modelSelect').value;
+    fetch('/switch_model', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: model })
+    })
+    .then(res => res.json())
+    .then(data => {
+        if (data.success) alert(`已切换到 ${data.current_model}`);
+        else alert('切换失败');
+    });
+}
+
+window.addEventListener('beforeunload', () => {
+    if (currentStreamId) stopStream();
+});
+</script>
+
+</body>
+</html>

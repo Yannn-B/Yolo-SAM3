@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>YOLO 检测系统</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+<style>
+    body { font-family: Arial; background: #f5f5f5; margin: 0; padding: 20px; }
+    h1 { text-align: center; margin-bottom: 30px; }
+    .container { max-width: 1200px; margin: auto; display: flex; flex-wrap: wrap; gap: 20px; }
+    .upload-area, .result-area, .history-area, .stream-area {
+        background: white; padding: 20px; border-radius: 10px; box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+    }
+    .upload-area { flex: 1; min-width: 300px; }
+    .result-area, .stream-area { flex: 2; min-width: 500px; }
+    .history-area { flex: 100%; margin-top: 20px; }
+    .upload-box { border: 2px dashed #ccc; padding: 40px; text-align: center; cursor: pointer; margin-bottom: 20px; }
+    .upload-box:hover { border-color: #4CAF50; background: #f9f9f9; }
+    .upload-box input { display: none; }
+    canvas, img { max-width: 100%; border-radius: 10px; }
+    .predict-list { list-style: none; padding: 0; }
+    .predict-list li { background: #f1f1f1; padding: 8px; margin: 5px 0; border-radius: 5px; }
+    .model-selector { margin-bottom: 20px; text-align: center; }
+    .model-selector select { padding: 5px; font-size: 16px; }
+    .history-item { display: inline-block; margin: 10px; text-align: center; width: 200px; }
+    .history-item img { max-width: 180px; border-radius: 5px; cursor: pointer; }
+    .history-time { color: #666; font-size: 12px; margin: 5px 0; }
+    .history-classes { font-size: 12px; color: #4CAF50; }
+    .delete-btn { background: #ff4444; color: white; border: none; padding: 5px 10px; border-radius: 3px; cursor: pointer; }
+    .stream-area { display: none; margin-top: 20px; }
+    .stream-controls { margin-top: 10px; display: flex; gap: 10px; flex-wrap: wrap; }
+    .stream-controls button { padding: 8px 16px; border: none; border-radius: 5px; cursor: pointer; }
+    .start-stream-btn { background: #4CAF50; color: white; }
+    .pause-stream-btn { background: #ff9800; color: white; }
+    .stop-stream-btn { background: #ff4444; color: white; }
+    .speed-btn { background: #9C27B0; color: white; }
+    .speed-btn.active { background: #673AB7; font-weight: bold; }
+    #streamStatus { margin-top: 10px; color: #666; }
+
+    /* 批量图片切换样式 */
+    .batch-progress {
+        margin: 15px 0;
+        font-size: 16px;
+        color: #333;
+        font-weight: bold;
+    }
+    .batch-controls {
+        display: flex;
+        gap: 10px;
+        margin: 10px 0;
+    }
+    .batch-btn {
+        padding: 8px 16px;
+        border: none;
+        border-radius: 5px;
+        cursor: pointer;
+        background: #2196F3;
+        color: white;
+    }
+    .batch-btn:disabled {
+        background: #cccccc;
+        cursor: not-allowed;
+    }
+    .batch-filename {
+        margin: 10px 0;
+        color: #666;
+        font-style: italic;
+    }
+
+    /* 置信度调整样式 */
+    .confidence-control {
+        margin: 20px 0;
+        padding: 15px;
+        background: #f8f9fa;
+        border-radius: 8px;
+    }
+    .confidence-slider {
+        width: 100%;
+        margin: 10px 0;
+    }
+    .confidence-value {
+        font-weight: bold;
+        color: #2196F3;
+    }
+
+    /* SAM3文字搜索区域样式 */
+    .text-search-area {
+        background: white; padding: 20px; border-radius: 10px;
+        box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+        flex: 1; min-width: 300px; border: 2px solid #2196F3;
+        margin-top: 20px;
+    }
+    .text-search-area h3 {
+        color: #2196F3; margin-top: 0; margin-bottom: 15px;
+    }
+    .search-input {
+        width: 100%; padding: 10px; border: 2px solid #2196F3;
+        border-radius: 5px; font-size: 16px; margin-bottom: 15px;
+        box-sizing: border-box;
+    }
+    .search-input:focus {
+        outline: none; border-color: #1976D2;
+    }
+</style>
+</head>
+<body>
+
+<h1>🔥 YOLO 检测系统</h1>
+
+<div class="model-selector">
+    <select id="modelSelect" onchange="switchModel()">
+        {% for m in models %}
+        <option value="{{ m }}" {% if m == current_model %}selected{% endif %}>{{ m }}</option>
+        {% endfor %}
+    </select>
+</div>
+
+<!-- 新增：置信度调整区域 -->
+<div class="confidence-control">
+    <h3>检测置信度阈值调整</h3>
+    <p>当前阈值：<span class="confidence-value" id="confidenceValue">0.5</span> (仅显示置信度≥该值的检测结果)</p>
+    <input type="range" min="0.1" max="0.9" step="0.05" value="0.5" class="confidence-slider" id="confidenceSlider" oninput="updateConfidence()">
+    <div style="display: flex; gap: 10px; margin-top: 10px;">
+        <button class="batch-btn" onclick="setConfidence(0.3)">低阈值 (0.3)</button>
+        <button class="batch-btn" onclick="setConfidence(0.5)">默认 (0.5)</button>
+        <button class="batch-btn" onclick="setConfidence(0.7)">高阈值 (0.7)</button>
+    </div>
+</div>
+
+<div class="container">
+    <div class="upload-area">
+        <div class="upload-box" id="imageUploadBox">
+            <p>点击或拖拽图片到这里上传（支持批量）</p>
+            <input type="file" id="imageInput" accept="image/*" multiple>
+        </div>
+        <div class="upload-box" id="streamUploadBox">
+            <p>点击或拖拽视频文件进行实时流检测</p>
+            <input type="file" id="streamInput" accept="video/*">
+        </div>
+    </div>
+
+    <!-- 新增：SAM3文字搜索检测区域 -->
+    <div class="text-search-area">
+        <h3>SAM3 文字搜索检测</h3>
+        <input type="text" id="searchTextInput" class="search-input" placeholder="输入要搜索的目标描述（如：火焰、烟雾等）">
+        <div class="upload-box" id="textSearchUploadBox">
+            <p>点击或拖拽图片到这里进行文字搜索检测</p>
+            <input type="file" id="textSearchInput" accept="image/*">
+        </div>
+    </div>
+
+    <div class="result-area" id="resultArea" style="display: none;">
+        <h2>图片检测结果</h2>
+        <div class="batch-progress" id="batchProgress">当前：第 1 张 / 总共 1 张</div>
+        <div class="batch-filename" id="batchFilename">文件名：无</div>
+        <div class="batch-controls">
+            <button class="batch-btn" id="prevBtn" onclick="showPrevImage()" disabled>上一张</button>
+            <button class="batch-btn" id="nextBtn" onclick="showNextImage()" disabled>下一张</button>
+        </div>
+        <canvas id="resultCanvas"></canvas>
+        <ul class="predict-list" id="predictList"></ul>
+    </div>
+
+    <div class="stream-area" id="streamArea">
+        <h2>实时视频流检测</h2>
+        <img id="streamImage" alt="实时检测流" width="100%">
+        <div id="streamStatus">未开始</div>
+        <div class="stream-controls">
+            <button class="start-stream-btn" onclick="startStream()" id="startStreamBtn">开始播放</button>
+            <button class="pause-stream-btn" onclick="pauseStream()" id="pauseStreamBtn">暂停/恢复</button>
+            <button class="stop-stream-btn" onclick="stopStream()" id="stopStreamBtn">停止流</button>
+
+            <!-- 新增：倍速播放按钮 -->
+            <div style="margin-left: 20px;">
+                <span style="font-weight: bold; margin-right: 10px;">倍速：</span>
+                <button class="speed-btn" onclick="setPlaybackSpeed(0.5)">0.5x</button>
+                <button class="speed-btn active" onclick="setPlaybackSpeed(1)">1x</button>
+                <button class="speed-btn" onclick="setPlaybackSpeed(2)">2x</button>
+                <button class="speed-btn" onclick="setPlaybackSpeed(3)">3x</button>
+            </div>
+        </div>
+        <ul class="predict-list" id="streamPredictList"></ul>
+    </div>
+</div>
+
+<div class="history-area">
+    <h2>历史检测记录</h2>
+    <div id="historyContainer">
+        {% for item in history %}
+        <div class="history-item">
+            <img src="data:image/jpeg;base64,{{ item.image }}" onclick="showHistory('{{ item.image }}', {{ item.predictions|tojson }})" alt="{{ item.filename }}">
+            <p>{{ item.filename }}</p>
+            <div class="history-time">{{ item.time }}</div>
+            <div class="history-classes">识别：{{ item.detected_classes|join('、') }}</div>
+            <div class="history-classes">模型：{{ item.model }}</div>
+            <button class="delete-btn" onclick="deleteHistory({{ loop.index0 }})">删除</button>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+
+<script>
+const socket = io();
+// 视频流状态管理
+let currentStreamId = "";
+let isStreamPaused = false;
+let currentPlaybackSpeed = 1.0; // 新增：当前播放倍速
+let confidenceThreshold = 0.5; // 新增：置信度阈值
+
+// 批量图片存储变量
+let batchImages = [];
+let currentImageIndex = 0;
+
+// ====================== 置信度调整功能 ======================
+// 更新置信度显示
+function updateConfidence() {
+    confidenceThreshold = parseFloat(document.getElementById('confidenceSlider').value);
+    document.getElementById('confidenceValue').textContent = confidenceThreshold.toFixed(2);
+
+    // 实时更新当前显示的图片/视频检测结果
+    if (batchImages.length > 0) {
+        showImageByIndex(currentImageIndex);
+    }
+    if (currentStreamId) {
+        // 通知后端更新置信度（可选，也可仅前端过滤）
+        fetch('/set_confidence', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ threshold: confidenceThreshold })
+        });
+    }
+}
+
+// 快速设置置信度
+function setConfidence(value) {
+    confidenceThreshold = value;
+    document.getElementById('confidenceSlider').value = value;
+    document.getElementById('confidenceValue').textContent = value.toFixed(2);
+
+    // 更新显示
+    if (batchImages.length > 0) {
+        showImageByIndex(currentImageIndex);
+    }
+}
+
+// 过滤低置信度的检测结果
+function filterPredictions(predictions) {
+    return predictions.filter(p => p.confidence >= confidenceThreshold);
+}
+
+// ====================== 倍速播放功能 ======================
+// 设置播放倍速
+function setPlaybackSpeed(speed) {
+    currentPlaybackSpeed = speed;
+
+    // 更新按钮样式
+    document.querySelectorAll('.speed-btn').forEach(btn => {
+        btn.classList.remove('active');
+        if (btn.textContent === speed + 'x') {
+            btn.classList.add('active');
+        }
+    });
+
+    // 通知后端更新倍速
+    if (currentStreamId) {
+        fetch(`/set_playback_speed/${currentStreamId}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ speed: speed })
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (!data.success) {
+                alert('设置倍速失败: ' + data.error);
+            }
+        });
+    }
+}
+
+// ====================== 原有功能（含修改） ======================
+// 图片上传处理
+const imageUploadBox = document.getElementById('imageUploadBox');
+const imageInput = document.getElementById('imageInput');
+imageUploadBox.addEventListener('click', () => imageInput.click());
+imageUploadBox.addEventListener('dragover', e => { e.preventDefault(); imageUploadBox.style.borderColor = '#4CAF50'; });
+imageUploadBox.addEventListener('dragleave', () => imageUploadBox.style.borderColor = '#ccc');
+imageUploadBox.addEventListener('drop', e => {
+    e.preventDefault();
+    imageUploadBox.style.borderColor = '#ccc';
+    if (e.dataTransfer.files.length > 0) {
+        imageInput.files = e.dataTransfer.files;
+        handleImages(imageInput.files);
+    }
+});
+imageInput.addEventListener('change', e => handleImages(e.target.files));
+
+// ====================== SAM3文字搜索检测功能 ======================
+const textSearchUploadBox = document.getElementById('textSearchUploadBox');
+const textSearchInput = document.getElementById('textSearchInput');
+const searchTextInput = document.getElementById('searchTextInput');
+
+textSearchUploadBox.addEventListener('click', () => textSearchInput.click());
+textSearchUploadBox.addEventListener('dragover', e => { e.preventDefault(); textSearchUploadBox.style.borderColor = '#2196F3'; });
+textSearchUploadBox.addEventListener('dragleave', () => textSearchUploadBox.style.borderColor = '#ccc');
+textSearchUploadBox.addEventListener('drop', e => {
+    e.preventDefault();
+    textSearchUploadBox.style.borderColor = '#ccc';
+    if (e.dataTransfer.files.length > 0) {
+        textSearchInput.files = e.dataTransfer.files;
+        handleTextSearch(textSearchInput.files[0]);
+    }
+});
+textSearchInput.addEventListener('change', e => {
+    if (e.target.files.length > 0) {
+        handleTextSearch(e.target.files[0]);
+    }
+});
+
+function handleTextSearch(file) {
+    const searchText = searchTextInput.value.trim();
+    if (!searchText) {
+        alert('请先输入要搜索的文字描述');
+        return;
+    }
+
+    // 隐藏视频流区域
+    const streamArea = document.getElementById('streamArea');
+    if (streamArea) streamArea.style.display = 'none';
+    if (currentStreamId) stopStream();
+
+    let formData = new FormData();
+    formData.append('file', file);
+    formData.append('search_text', searchText);
+
+    fetch('/text_search_predict', {
+        method: 'POST',
+        body: formData
+    })
+    .then(res => res.json())
+    .then(data => {
+        if (data.error) {
+            alert('文字搜索检测失败: ' + data.error);
+            return;
+        }
+        console.log('SAM3文字搜索检测完成:', data);
+
+        // 将结果添加到批量图片列表
+        batchImages = [{
+            imageBase64: data.image,
+            predictions: data.predictions,
+            filename: `SAM3搜索: ${searchText}`
+        }];
+        currentImageIndex = 0;
+        updateBatchProgress();
+        updateBatchButtons();
+
+        // 显示结果
+        showImageByIndex(0);
+    })
+    .catch(error => {
+        console.error('请求失败:', error);
+        alert('文字搜索检测请求失败: ' + error.message);
+    });
+}
+
+// ====================== 实时流上传处理 ======================
+const streamUploadBox = document.getElementById('streamUploadBox');
+const streamInput = document.getElementById('streamInput');
+const streamArea = document.getElementById('streamArea');
+const streamImage = document.getElementById('streamImage');
+const streamStatus = document.getElementById('streamStatus');
+const streamPredictList = document.getElementById('streamPredictList');
+
+streamUploadBox.addEventListener('click', () => {
+    if (currentStreamId) stopStream();
+    streamInput.click();
+});
+streamUploadBox.addEventListener('dragover', e => { e.preventDefault(); streamUploadBox.style.borderColor = '#4CAF50'; });
+streamUploadBox.addEventListener('dragleave', () => streamUploadBox.style.borderColor = '#ccc');
+streamUploadBox.addEventListener('drop', e => {
+    e.preventDefault();
+    streamUploadBox.style.borderColor = '#ccc';
+    if (e.dataTransfer.files.length > 0) {
+        if (currentStreamId) stopStream();
+        streamInput.files = e.dataTransfer.files;
+        handleStreamUpload(streamInput.files[0]);
+    }
+});
+streamInput.addEventListener('change', e => {
+    if (e.target.files.length > 0) {
+        if (currentStreamId) stopStream();
+        handleStreamUpload(e.target.files[0]);
+    }
+});
+
+// 批量图片处理
+function handleImages(files) {
+    streamArea.style.display = 'none';
+    if (currentStreamId) stopStream();
+
+    batchImages = [];
+    currentImageIndex = 0;
+    const totalFiles = files.length;
+    updateBatchProgress();
+
+    for (let i = 0; i < totalFiles; i++) {
+        let file = files[i];
+        let formData = new FormData();
+        formData.append('file', file);
+        formData.append('confidence', confidenceThreshold); // 传递置信度阈值
+
+        fetch('/predict', { method: 'POST', body: formData })
+            .then(res => res.json())
+            .then(data => {
+                if (data.error) {
+                    alert(data.error);
+                    return;
+                }
+
+                batchImages.push({
+                    imageBase64: data.image,
+                    predictions: data.predictions,
+                    filename: file.name
+                });
+
+                updateBatchProgress();
+                if (batchImages.length === 1) {
+                    showImageByIndex(0);
+                }
+                updateBatchButtons();
+            });
+    }
+}
+
+// 更新批量进度
+function updateBatchProgress() {
+    const batchProgress = document.getElementById('batchProgress');
+    const total = batchImages.length;
+    const current = currentImageIndex + 1;
+    batchProgress.textContent = `当前：第 ${current} 张 / 总共 ${total} 张`;
+}
+
+// 更新切换按钮状态
+function updateBatchButtons() {
+    const prevBtn = document.getElementById('prevBtn');
+    const nextBtn = document.getElementById('nextBtn');
+    prevBtn.disabled = (currentImageIndex <= 0);
+    nextBtn.disabled = (currentImageIndex >= batchImages.length - 1);
+}
+
+// 上一张
+function showPrevImage() {
+    if (currentImageIndex > 0) {
+        currentImageIndex--;
+        showImageByIndex(currentImageIndex);
+        updateBatchProgress();
+        updateBatchButtons();
+    }
+}
+
+// 下一张
+function showNextImage() {
+    if (currentImageIndex < batchImages.length - 1) {
+        currentImageIndex++;
+        showImageByIndex(currentImageIndex);
+        updateBatchProgress();
+        updateBatchButtons();
+    }
+}
+
+// 根据索引显示图片（含置信度过滤）
+function showImageByIndex(index) {
+    if (batchImages.length === 0 || index < 0 || index >= batchImages.length) return;
+
+    const imageData = batchImages[index];
+    document.getElementById('batchFilename').textContent = `文件名：${imageData.filename}`;
+
+    // 过滤低置信度结果
+    const filteredPredictions = filterPredictions(imageData.predictions);
+    drawResult(imageData.imageBase64, filteredPredictions);
+
+    document.getElementById('resultArea').style.display = 'block';
+}
+
+// 实时流上传
+function handleStreamUpload(file) {
+    isStreamPaused = false;
+    currentPlaybackSpeed = 1.0; // 重置倍速
+    streamPredictList.innerHTML = '';
+    streamStatus.textContent = '正在初始化视频流...';
+
+    // 重置倍速按钮样式
+    document.querySelectorAll('.speed-btn').forEach(btn => {
+        btn.classList.remove('active');
+        if (btn.textContent === '1x') btn.classList.add('active');
+    });
+
+    const formData = new FormData();
+    formData.append('video', file);
+    formData.append('speed', currentPlaybackSpeed);
+    formData.append('confidence', confidenceThreshold);
+
+    fetch('/start_video_stream', {
+        method: 'POST',
+        body: formData
+    })
+    .then(res => res.json())
+    .then(data => {
+        if (!data.success) {
+            alert('启动流失败: ' + data.error);
+            streamStatus.textContent = '启动失败: ' + data.error;
+            return;
+        }
+
+        currentStreamId = data.video_id;
+        streamArea.style.display = 'block';
+
+        const streamUrl = `${data.stream_url}?t=${new Date().getTime()}`;
+        streamImage.src = streamUrl;
+
+        streamStatus.textContent = `流已启动 (ID: ${currentStreamId.substring(0, 6)}) | 倍速: ${currentPlaybackSpeed}x | 准备中...`;
+
+        socket.off(`video_update_${currentStreamId}`);
+        socket.on(`video_update_${currentStreamId}`, (updateData) => {
+            // 过滤低置信度结果
+            const filteredDetections = filterPredictions(updateData.detections);
+
+            streamStatus.textContent = `流状态: 运行中 | 进度: ${updateData.progress}% | FPS: ${updateData.fps} | 帧: ${updateData.frame} | 倍速: ${currentPlaybackSpeed}x`;
+
+            streamPredictList.innerHTML = '';
+            filteredDetections.forEach(p => {
+                let li = document.createElement('li');
+                li.textContent = `${p.name} (置信度: ${p.confidence.toFixed(2)})`;
+                streamPredictList.appendChild(li);
+            });
+        });
+    })
+    .catch(error => {
+        console.error('启动流失败:', error);
+        alert('启动视频流失败: ' + error.message);
+        streamStatus.textContent = '启动失败: ' + error.message;
+    });
+}
+
+// 开始流播放
+function startStream() {
+    if (!currentStreamId) {
+        alert('请先上传视频文件');
+        return;
+    }
+
+    if (isStreamPaused) {
+        fetch(`/pause_video_stream/${currentStreamId}`, { method: 'POST' })
+        .then(res => res.json())
+        .then(data => {
+            if (data.success && !data.is_paused) {
+                isStreamPaused = false;
+                streamStatus.textContent = streamStatus.textContent.replace('暂停', '运行中');
+                alert('流已恢复播放');
+            }
+        });
+    } else {
+        streamImage.src = `${streamImage.src.split('?')[0]}?t=${new Date().getTime()}`;
+        streamStatus.textContent = `流已启动 (ID: ${currentStreamId.substring(0, 6)}) | 倍速: ${currentPlaybackSpeed}x | 运行中`;
+    }
+}
+
+// 暂停/恢复流
+function pauseStream() {
+    if (!currentStreamId) {
+        alert('请先上传视频文件');
+        return;
+    }
+
+    fetch(`/pause_video_stream/${currentStreamId}`, { method: 'POST' })
+    .then(res => res.json())
+    .then(data => {
+        if (data.success) {
+            isStreamPaused = data.is_paused;
+            if (isStreamPaused) {
+                streamStatus.textContent = streamStatus.textContent.replace('运行中', '暂停');
+            } else {
+                streamStatus.textContent = streamStatus.textContent.replace('暂停', '运行中');
+            }
+        } else {
+            alert('操作失败: ' + data.error);
+        }
+    })
+    .catch(error => {
+        alert('暂停/恢复失败: ' + error.message);
+    });
+}
+
+// 停止流
+function stopStream() {
+    if (!currentStreamId) return;
+
+    fetch(`/stop_video_stream/${currentStreamId}`, { method: 'POST' })
+    .then(res => res.json())
+    .then(data => {
+        if (data.success) console.log('流已停止:', data);
+    })
+    .catch(error => console.error('停止流失败:', error))
+    .finally(() => {
+        streamImage.src = '';
+        streamArea.style.display = 'none';
+        streamStatus.textContent = '未开始';
+        streamPredictList.innerHTML = '';
+        currentStreamId = '';
+        isStreamPaused = false;
+        currentPlaybackSpeed = 1.0;
+        socket.off(`video_update_${currentStreamId}`);
+    });
+}
+
+// 绘制检测结果（含置信度过滤）
+const resultCanvas = document.getElementById('resultCanvas');
+const predictList = document.getElementById('predictList');
+const ctx = resultCanvas.getContext('2d');
+
+function drawResult(imgBase64, predictions) {
+    let img = new Image();
+    img.onload = function() {
+        resultCanvas.width = img.width;
+        resultCanvas.height = img.height;
+        ctx.drawImage(img, 0, 0);
+
+        // 绘制过滤后的检测结果
+        predictions.forEach(p => {
+            let [x1, y1, x2, y2] = p.box;
+            ctx.strokeStyle = 'red';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+            ctx.fillStyle = 'red';
+            ctx.font = '14px Arial';
+            ctx.fillText(`${p.name} ${p.confidence.toFixed(2)}`, x1, y1 - 5);
+        });
+
+        predictList.innerHTML = '';
+        predictions.forEach(p => {
+            let li = document.createElement('li');
+            li.textContent = `${p.name} (置信度: ${p.confidence.toFixed(2)})`;
+            predictList.appendChild(li);
+        });
+        document.getElementById('resultArea').style.display = 'block';
+    };
+    img.src = 'data:image/jpeg;base64,' + imgBase64;
+}
+
+// 历史记录显示
+function showHistory(imgBase64, predictions) {
+    if (currentStreamId) stopStream();
+    streamArea.style.display = 'none';
+
+    batchImages = [{
+        imageBase64: imgBase64,
+        predictions: predictions,
+        filename: '历史记录图片'
+    }];
+    currentImageIndex = 0;
+    updateBatchProgress();
+    updateBatchButtons();
+
+    // 应用置信度过滤
+    const filteredPredictions = filterPredictions(predictions);
+    showImageByIndex(0);
+}
+
+// 删除历史记录
+function deleteHistory(index) {
+    if (confirm('确定要删除这条记录吗？')) {
+        fetch('/delete_history', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ index: index })
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (data.success) location.reload();
+            else alert('删除失败');
+        });
+    }
+}
+
+// 切换模型
+function switchModel() {
+    if (currentStreamId) stopStream();
+    let model = document.getElementById('modelSelect').value;
+    fetch('/switch_model', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: model })
+    })
+    .then(res => res.json())
+    .then(data => {
+        if (data.success) alert(`已切换到 ${data.current_model}`);
+        else alert('切换失败');
+    });
+}
+
+// 页面关闭清理
+window.addEventListener('beforeunload', () => {
+    if (currentStreamId) stopStream();
+});
+</script>
+
+</body>
+</html>
