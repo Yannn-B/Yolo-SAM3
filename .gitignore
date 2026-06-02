@@ -81,3 +81,6 @@ temp/
 
 # 含 OpenAI API 密钥的测试脚本
 t2.py
+
+#Annotation
+*.txt
