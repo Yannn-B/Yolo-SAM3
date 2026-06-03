@@ -5,10 +5,10 @@ from PIL import Image, ImageDraw, ImageFont
 import os
 
 # 1. 加载模型
-model = YOLO("D:/learn/flask/factory.pt")
+model = YOLO("D:/桌面/Python/flask/factory.pt")
 
 # 2. 定义要检测的图片路径（你指定的路径）
-image_path = r"D:\learn\flask\fire.jpg"
+image_path = r"D:\桌面\0001TP_008580.png"
 
 # 检查路径是否为文件，若为文件夹则检测所有图片
 if os.path.isdir(image_path):

@@ -49,6 +49,7 @@ instance/
 *.pth
 *.onnx
 
+
 # Temporary files
 *.tmp
 *.temp

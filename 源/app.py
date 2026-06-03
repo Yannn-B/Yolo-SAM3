@@ -1,6 +1,6 @@
 from flask import Flask, render_template, request, jsonify, Response
 from flask_cors import CORS
-from ultralytics import YOLO
+from ultralytics import YOLO, SAM
 from PIL import Image, ImageDraw, ImageFont
 import io
 import base64
@@ -23,12 +23,15 @@ socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading')
 
 # ======== 模型配置 ========
 MODELS = {
-    "火焰检测模型": "D:/learn/flask/factory.pt",  # 替换为你的模型路径
-    "YOLOv8n": "yolov8n.pt",
-    "YOLOv11n": "yolo11n.pt"
+    "火焰检测模型": (r"D:\桌面\Python\flask\factory.pt", "YOLO"),
+    "YOLOv8n": ("yolov8n.pt", "YOLO"),
+    "YOLOv11n": ("yolo11n.pt", "YOLO"),
+    "SAM3分割模型": (r"D:\桌面\Python\flask\sam2_l.pt", "SAM"),
 }
 current_model_name = "火焰检测模型"
-model = YOLO(MODELS[current_model_name])
+current_model_type = "YOLO"
+model = YOLO(MODELS[current_model_name][0])
+yolo_model_for_sam = YOLO(MODELS["火焰检测模型"][0])  # SAM 模式下提供类别名
 
 # ======== 历史记录 ========
 HISTORY_FILE = 'history.json'
@@ -104,23 +107,99 @@ def cleanup_all_streams():
         print("✅ 所有视频流已清理")
 
 
+# ======== IoU 计算 ========
+def calculate_iou(box1, box2):
+    """计算两个框的 IoU"""
+    x1 = max(box1[0], box2[0])
+    y1 = max(box1[1], box2[1])
+    x2 = min(box1[2], box2[2])
+    y2 = min(box1[3], box2[3])
+    inter = max(0, x2 - x1) * max(0, y2 - y1)
+    area1 = (box1[2] - box1[0]) * (box1[3] - box1[1])
+    area2 = (box2[2] - box2[0]) * (box2[3] - box2[1])
+    union = area1 + area2 - inter
+    return inter / union if union > 0 else 0
+
+
 # ======== 图片检测 ========
 def predict_coords(image_bytes):
-    # 修改：传入置信度阈值
+    """根据当前模型类型进行检测"""
     image = Image.open(io.BytesIO(image_bytes)).convert('RGB')
-    results = model(image, imgsz=640, conf=confidence_threshold)  # 修改：应用置信度阈值
     predictions = []
-    for r in results:
-        for box in r.boxes:
-            x1, y1, x2, y2 = box.xyxy[0].tolist()
-            cls_id = int(box.cls[0])
-            cls_name = model.names[cls_id]
-            conf = float(box.conf[0])
-            predictions.append({
-                "name": cls_name,
-                "confidence": conf,
-                "box": [x1, y1, x2, y2]
-            })
+
+    if current_model_type == "SAM":
+        # SAM 模式：YOLO 检测类别 + SAM 精确分割 + IoU 匹配
+        # Step 1: YOLO 获取类别和检测框
+        yolo_results = yolo_model_for_sam(image, imgsz=640, conf=confidence_threshold)
+        yolo_detections = []
+        for r in yolo_results:
+            for box in r.boxes:
+                x1, y1, x2, y2 = box.xyxy[0].tolist()
+                cls_id = int(box.cls[0])
+                cls_name = yolo_model_for_sam.names[cls_id]
+                conf = float(box.conf[0])
+                yolo_detections.append({
+                    "name": cls_name,
+                    "confidence": conf,
+                    "box": [x1, y1, x2, y2]
+                })
+
+        # Step 2: SAM 获取精确分割边界
+        sam_results = model(image, imgsz=640)
+        sam_boxes = []
+        for r in sam_results:
+            if hasattr(r, 'boxes') and r.boxes is not None:
+                for box in r.boxes:
+                    sx1, sy1, sx2, sy2 = box.xyxy[0].tolist()
+                    sam_boxes.append([sx1, sy1, sx2, sy2])
+
+        # Step 3: IoU 匹配（阈值 0.3）
+        matched_sam = set()
+        for yolo_det in yolo_detections:
+            best_iou = 0
+            best_sam_idx = -1
+            for i, sam_box in enumerate(sam_boxes):
+                if i in matched_sam:
+                    continue
+                iou = calculate_iou(yolo_det["box"], sam_box)
+                if iou > best_iou:
+                    best_iou = iou
+                    best_sam_idx = i
+            if best_iou > 0.3 and best_sam_idx >= 0:
+                # 匹配成功：用 SAM 精确边界 + YOLO 类别名
+                matched_sam.add(best_sam_idx)
+                predictions.append({
+                    "name": yolo_det["name"],
+                    "confidence": yolo_det["confidence"],
+                    "box": sam_boxes[best_sam_idx]
+                })
+            else:
+                # 未匹配：用 YOLO 检测框
+                predictions.append(yolo_det)
+
+        # 未匹配的 SAM 分割区域（YOLO 没检测到的目标）
+        for i, sam_box in enumerate(sam_boxes):
+            if i not in matched_sam:
+                predictions.append({
+                    "name": f"目标_{i+1}",
+                    "confidence": 0.5,
+                    "box": sam_box
+                })
+    else:
+        # 标准 YOLO 检测
+        results = model(image, imgsz=640, conf=confidence_threshold)
+        for r in results:
+            for box in r.boxes:
+                x1, y1, x2, y2 = box.xyxy[0].tolist()
+                cls_id = int(box.cls[0])
+                cls_name = model.names[cls_id]
+                conf = float(box.conf[0])
+                predictions.append({
+                    "name": cls_name,
+                    "confidence": conf,
+                    "box": [x1, y1, x2, y2]
+                })
+
     return predictions
 
 
@@ -187,6 +266,127 @@ def set_confidence():
     except Exception as e:
         print(f"💥 设置置信度失败: {str(e)}")
         return jsonify({'success': False, 'error': str(e)}), 500
+
+
+# ======== SAM3 文字搜索检测 ========
+@app.route('/text_search_predict', methods=['POST'])
+def text_search_predict():
+    try:
+        if 'file' not in request.files:
+            return jsonify({'error': '未上传文件'}), 400
+        file = request.files['file']
+        if file.filename == '':
+            return jsonify({'error': '未选择文件'}), 400
+
+        search_text = request.form.get('search_text', '').strip()
+        if not search_text:
+            return jsonify({'error': '请输入搜索文字'}), 400
+
+        image_bytes = file.read()
+        image = Image.open(io.BytesIO(image_bytes)).convert('RGB')
+
+        # Step 1: YOLO 检测所有目标
+        yolo_results = yolo_model_for_sam(image, imgsz=640, conf=confidence_threshold)
+        all_detections = []
+        for r in yolo_results:
+            for box in r.boxes:
+                x1, y1, x2, y2 = box.xyxy[0].tolist()
+                cls_id = int(box.cls[0])
+                cls_name = yolo_model_for_sam.names[cls_id]
+                conf = float(box.conf[0])
+                all_detections.append({
+                    "name": cls_name,
+                    "confidence": conf,
+                    "box": [x1, y1, x2, y2]
+                })
+
+        # Step 2: 根据搜索文字过滤（类名包含搜索文字，忽略大小写）
+        search_lower = search_text.lower()
+        matched_detections = [
+            d for d in all_detections
+            if search_lower in d["name"].lower()
+        ]
+
+        # Step 3: 对匹配的目标用 SAM 获取精确分割边界
+        predictions = []
+        if matched_detections:
+            sam_results = model(image, imgsz=640)
+            sam_boxes = []
+            for r in sam_results:
+                if hasattr(r, 'boxes') and r.boxes is not None:
+                    for box in r.boxes:
+                        sx1, sy1, sx2, sy2 = box.xyxy[0].tolist()
+                        sam_boxes.append([sx1, sy1, sx2, sy2])
+
+            matched_sam = set()
+            for det in matched_detections:
+                best_iou = 0
+                best_sam_idx = -1
+                for i, sam_box in enumerate(sam_boxes):
+                    if i in matched_sam:
+                        continue
+                    iou = calculate_iou(det["box"], sam_box)
+                    if iou > best_iou:
+                        best_iou = iou
+                        best_sam_idx = i
+                if best_iou > 0.3 and best_sam_idx >= 0:
+                    matched_sam.add(best_sam_idx)
+                    predictions.append({
+                        "name": det["name"],
+                        "confidence": det["confidence"],
+                        "box": sam_boxes[best_sam_idx]
+                    })
+                else:
+                    predictions.append(det)
+        else:
+            predictions = matched_detections
+
+        # 绘制结果
+        draw = ImageDraw.Draw(image)
+        font = ImageFont.load_default()
+        font_path = "C:/Windows/Fonts/simhei.ttf" if os.name == 'nt' else ""
+        if os.path.exists(font_path):
+            try:
+                font = ImageFont.truetype(font_path, 20)
+            except:
+                pass
+
+        for p in predictions:
+            x1, y1, x2, y2 = [int(v) for v in p["box"]]
+            draw.rectangle([x1, y1, x2, y2], outline="blue", width=3)
+            label = f"{p['name']} {p['confidence']:.2f}"
+            text_bbox = draw.textbbox((x1, y1 - 25), label, font=font)
+            draw.rectangle(text_bbox, fill="blue")
+            draw.text((x1, y1 - 25), label, font=font, fill="white")
+
+        # 编码返回
+        buf = io.BytesIO()
+        image.save(buf, format='JPEG', quality=90)
+        img_base64 = base64.b64encode(buf.getvalue()).decode('utf-8')
+
+        # 保存历史
+        current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        detected_classes = list(set([p["name"] for p in predictions]))
+        history.append({
+            "image": img_base64,
+            "predictions": predictions,
+            "filename": file.filename,
+            "time": current_time,
+            "detected_classes": detected_classes,
+            "model": f"SAM3搜索:{search_text}"
+        })
+        with open(HISTORY_FILE, 'w', encoding='utf-8') as f:
+            json.dump(history, f, ensure_ascii=False)
+
+        return jsonify({
+            "image": img_base64,
+            "predictions": predictions,
+            "search_text": search_text
+        })
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': f'文字搜索检测失败: {str(e)}'}), 500
 
 
 # ======== 启动视频流（直播功能） ========
@@ -656,16 +856,23 @@ def delete_history():
 # ======== 切换模型 ========
 @app.route('/switch_model', methods=['POST'])
 def switch_model():
-    global current_model_name, model
+    global current_model_name, current_model_type, model
     try:
         data = request.get_json()
         model_name = data.get('model', '')
         if model_name not in MODELS:
             return jsonify({'success': False, 'error': '模型不存在'}), 400
 
+        model_path, model_type = MODELS[model_name]
         current_model_name = model_name
-        model = YOLO(MODELS[model_name])
-        print(f"🔄 已切换模型: {model_name}")
+        current_model_type = model_type
+
+        if model_type == "SAM":
+            model = SAM(model_path)
+            print(f"🔄 已切换到 SAM 模型: {model_name}")
+        else:
+            model = YOLO(model_path)
+            print(f"🔄 已切换到 YOLO 模型: {model_name}")
 
         return jsonify({'success': True, 'current_model': model_name})
     except Exception as e:
