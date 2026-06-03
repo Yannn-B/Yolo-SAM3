@@ -122,6 +122,69 @@ def calculate_iou(box1, box2):
 
 
 # ======== 图片检测 ========
+def draw_sam_results(image, predictions):
+    """在图片上绘制 SAM 分割掩码（半透明）和检测框"""
+    colors = [
+        (66, 133, 244),   # 蓝
+        (219, 68, 55),    # 红
+        (244, 180, 0),    # 黄
+        (15, 157, 88),    # 绿
+        (171, 71, 188),   # 紫
+        (255, 112, 67),   # 橙
+        (0, 172, 193),    # 青
+        (233, 30, 99),    # 粉
+    ]
+
+    img_array = np.array(image)
+    h, w = img_array.shape[:2]
+
+    # 一次性构建所有掩码的 RGBA 覆盖层
+    overlay = np.zeros((h, w, 4), dtype=np.uint8)
+    for idx, p in enumerate(predictions):
+        mask = p.get("mask")
+        if mask is None:
+            continue
+        color = colors[idx % len(colors)]
+        mask_resized = np.array(mask)
+        # 确保掩码尺寸与图片一致
+        if mask_resized.shape != (h, w):
+            from PIL import Image as _PILImage
+            mask_pil = _PILImage.fromarray((mask_resized * 255).astype(np.uint8))
+            mask_pil = mask_pil.resize((w, h), _PILImage.NEAREST)
+            mask_resized = np.array(mask_pil) / 255.0
+        binary = mask_resized > 0.5
+        overlay[binary, 0] = color[0]
+        overlay[binary, 1] = color[1]
+        overlay[binary, 2] = color[2]
+        overlay[binary, 3] = 110  # 约 43% 不透明度
+
+    # 合成掩码层
+    image_rgba = image.convert('RGBA')
+    overlay_img = Image.fromarray(overlay, 'RGBA')
+    image_rgba = Image.alpha_composite(image_rgba, overlay_img)
+
+    # 绘制检测框和标签
+    draw = ImageDraw.Draw(image_rgba)
+    font = ImageFont.load_default()
+    font_path = "C:/Windows/Fonts/simhei.ttf" if os.name == 'nt' else ""
+    if os.path.exists(font_path):
+        try:
+            font = ImageFont.truetype(font_path, 20)
+        except:
+            pass
+
+    for idx, p in enumerate(predictions):
+        color = colors[idx % len(colors)]
+        x1, y1, x2, y2 = [int(v) for v in p["box"]]
+        draw.rectangle([x1, y1, x2, y2], outline=color, width=3)
+        label = f"{p['name']} {p['confidence']:.2f}"
+        text_bbox = draw.textbbox((x1, y1 - 25), label, font=font)
+        draw.rectangle(text_bbox, fill=color)
+        draw.text((x1, y1 - 25), label, font=font, fill="white")
+
+    return image_rgba.convert('RGB')
+
+
 def predict_coords(image_bytes):
     """根据当前模型类型进行检测"""
     image = Image.open(io.BytesIO(image_bytes)).convert('RGB')
@@ -144,14 +207,18 @@ def predict_coords(image_bytes):
                     "box": [x1, y1, x2, y2]
                 })
 
-        # Step 2: SAM 获取精确分割边界
+        # Step 2: SAM 获取精确分割边界和掩码
         sam_results = model(image, imgsz=640)
         sam_boxes = []
+        sam_masks = []
         for r in sam_results:
             if hasattr(r, 'boxes') and r.boxes is not None:
                 for box in r.boxes:
                     sx1, sy1, sx2, sy2 = box.xyxy[0].tolist()
                     sam_boxes.append([sx1, sy1, sx2, sy2])
+            if hasattr(r, 'masks') and r.masks is not None:
+                for mask in r.masks.data:
+                    sam_masks.append(mask.cpu().numpy())
 
         # Step 3: IoU 匹配（阈值 0.3）
         matched_sam = set()
@@ -166,25 +233,19 @@ def predict_coords(image_bytes):
                     best_iou = iou
                     best_sam_idx = i
             if best_iou > 0.3 and best_sam_idx >= 0:
-                # 匹配成功：用 SAM 精确边界 + YOLO 类别名
                 matched_sam.add(best_sam_idx)
-                predictions.append({
+                pred = {
                     "name": yolo_det["name"],
                     "confidence": yolo_det["confidence"],
                     "box": sam_boxes[best_sam_idx]
-                })
+                }
+                if best_sam_idx < len(sam_masks):
+                    pred["mask"] = sam_masks[best_sam_idx]
+                predictions.append(pred)
             else:
-                # 未匹配：用 YOLO 检测框
                 predictions.append(yolo_det)
 
-        # 未匹配的 SAM 分割区域（YOLO 没检测到的目标）
-        for i, sam_box in enumerate(sam_boxes):
-            if i not in matched_sam:
-                predictions.append({
-                    "name": f"目标_{i+1}",
-                    "confidence": 0.5,
-                    "box": sam_box
-                })
+        # 不显示未匹配的 SAM 分割（避免干扰，只保留 YOLO 确认的目标）
     else:
         # 标准 YOLO 检测
         results = model(image, imgsz=640, conf=confidence_threshold)
@@ -229,10 +290,23 @@ def predict():
         current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         detected_classes = list(set([p["name"] for p in preds]))
 
-        img_base64 = base64.b64encode(image_bytes).decode('utf-8')
+        # SAM 模式：在后端绘制掩码和检测框，返回绘制后的图片
+        if current_model_type == "SAM":
+            image = Image.open(io.BytesIO(image_bytes)).convert('RGB')
+            drawn_image = draw_sam_results(image, preds)
+            buf = io.BytesIO()
+            drawn_image.save(buf, format='JPEG', quality=90)
+            img_base64 = base64.b64encode(buf.getvalue()).decode('utf-8')
+        else:
+            img_base64 = base64.b64encode(image_bytes).decode('utf-8')
+
+        # 移除 predictions 中不可序列化的 mask 字段
+        serializable_preds = [
+            {k: v for k, v in p.items() if k != "mask"} for p in preds
+        ]
         history.append({
             "image": img_base64,
-            "predictions": preds,
+            "predictions": serializable_preds,
             "filename": file.filename,
             "time": current_time,
             "detected_classes": detected_classes,
@@ -243,7 +317,7 @@ def predict():
 
         return jsonify({
             "image": img_base64,
-            "predictions": preds
+            "predictions": serializable_preds
         })
     except Exception as e:
         return jsonify({'error': f'图片检测失败: {str(e)}'}), 500
@@ -307,16 +381,20 @@ def text_search_predict():
             if search_lower in d["name"].lower()
         ]
 
-        # Step 3: 对匹配的目标用 SAM 获取精确分割边界
+        # Step 3: 对匹配的目标用 SAM 获取精确分割边界和掩码
         predictions = []
         if matched_detections:
             sam_results = model(image, imgsz=640)
             sam_boxes = []
+            sam_masks = []
             for r in sam_results:
                 if hasattr(r, 'boxes') and r.boxes is not None:
                     for box in r.boxes:
                         sx1, sy1, sx2, sy2 = box.xyxy[0].tolist()
                         sam_boxes.append([sx1, sy1, sx2, sy2])
+                if hasattr(r, 'masks') and r.masks is not None:
+                    for mask in r.masks.data:
+                        sam_masks.append(mask.cpu().numpy())
 
             matched_sam = set()
             for det in matched_detections:
@@ -331,45 +409,37 @@ def text_search_predict():
                         best_sam_idx = i
                 if best_iou > 0.3 and best_sam_idx >= 0:
                     matched_sam.add(best_sam_idx)
-                    predictions.append({
+                    pred = {
                         "name": det["name"],
                         "confidence": det["confidence"],
                         "box": sam_boxes[best_sam_idx]
-                    })
+                    }
+                    if best_sam_idx < len(sam_masks):
+                        pred["mask"] = sam_masks[best_sam_idx]
+                    predictions.append(pred)
                 else:
                     predictions.append(det)
         else:
             predictions = matched_detections
 
-        # 绘制结果
-        draw = ImageDraw.Draw(image)
-        font = ImageFont.load_default()
-        font_path = "C:/Windows/Fonts/simhei.ttf" if os.name == 'nt' else ""
-        if os.path.exists(font_path):
-            try:
-                font = ImageFont.truetype(font_path, 20)
-            except:
-                pass
-
-        for p in predictions:
-            x1, y1, x2, y2 = [int(v) for v in p["box"]]
-            draw.rectangle([x1, y1, x2, y2], outline="blue", width=3)
-            label = f"{p['name']} {p['confidence']:.2f}"
-            text_bbox = draw.textbbox((x1, y1 - 25), label, font=font)
-            draw.rectangle(text_bbox, fill="blue")
-            draw.text((x1, y1 - 25), label, font=font, fill="white")
+        # 绘制 SAM 掩码和检测框
+        drawn_image = draw_sam_results(image, predictions)
 
         # 编码返回
         buf = io.BytesIO()
-        image.save(buf, format='JPEG', quality=90)
+        drawn_image.save(buf, format='JPEG', quality=90)
         img_base64 = base64.b64encode(buf.getvalue()).decode('utf-8')
 
         # 保存历史
         current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         detected_classes = list(set([p["name"] for p in predictions]))
+        # 移除不可序列化的 mask 字段
+        serializable_preds = [
+            {k: v for k, v in p.items() if k != "mask"} for p in predictions
+        ]
         history.append({
             "image": img_base64,
-            "predictions": predictions,
+            "predictions": serializable_preds,
             "filename": file.filename,
             "time": current_time,
             "detected_classes": detected_classes,
@@ -380,7 +450,7 @@ def text_search_predict():
 
         return jsonify({
             "image": img_base64,
-            "predictions": predictions,
+            "predictions": serializable_preds,
             "search_text": search_text
         })
     except Exception as e:
